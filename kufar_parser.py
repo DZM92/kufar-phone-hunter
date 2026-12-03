@@ -552,14 +552,39 @@ def send_flagship_card(chat_id, label, a, idx):
                                         "parse_mode": "HTML", "disable_web_page_preview": "true"}))
 
 
+def ad_family(subject: str) -> str:
+    """Сигнатура модели: первые два «словесных» токена названия.
+    'OnePlus 16 12/256' и 'Oneplus 16 256-512-1ТБ' -> 'oneplus16'."""
+    stop = {"apple", "смартфон", "телефон", "новый", "новая", "новое",
+            "оригинал", "куплю", "продам", "x2", "pro", "max", "ultra"}
+    toks = re.findall(r"[a-z0-9а-я]+", (subject or "").lower())
+    out = []
+    for t in toks:
+        if t in stop:
+            continue
+        if t.isdigit() and not out:      # название не должно начинаться с цифры
+            continue
+        out.append(t)
+        if len(out) == 2:
+            break
+    return "".join(out)
+
+
 def send_flagship_digest(chat_id=None, dry_run=False, top_per_model: int = 2) -> int:
     """Полная сводка низов по флагманам карточками. Возвращает число отправленных карточек."""
     import flagship_lows  # ленивый импорт
     client = flagship_lows.KufarClient()
-    blocks = []
+    blocks, shown, shown_fam = [], set(), set()
     for group in flagship_lows.FLAGSHIP_GROUPS:
         res = flagship_lows.analyze_group(client, group)
-        clean = res["clean"][:top_per_model]
+        # одна модель/объявление — одна группа: модельные идут вперёд, chip-группа
+        # (SD 8 Elite Extreme) показывает только то, что ещё не показали
+        fresh = [a for a in res["clean"]
+                 if a.get("id") not in shown
+                 and ad_family(a["subject"]) not in shown_fam]
+        clean = fresh[:top_per_model]
+        shown.update(a.get("id") for a in clean)
+        shown_fam.update(f for f in (ad_family(a["subject"]) for a in clean) if f)
         blocks.append((res, clean))
         log.info("Digest: %-22s низ=%s", res["label"],
                  fmt_byn(clean[0]["price"] * 100) if clean else "—")
@@ -578,8 +603,12 @@ def send_flagship_digest(chat_id=None, dry_run=False, top_per_model: int = 2) ->
     sent = 0
     for res, clean in blocks:
         if not clean:
-            send_text(chat_id, f"👑 <b>{res['label']}</b> — чистых предложений нет "
-                               f"(всего совпадений {res['matched']}, всё отсеяно)")
+            if res["clean"]:
+                send_text(chat_id, f"👑 <b>{res['label']}</b> — всё уже показано "
+                                   f"в группах выше (дубли не повторяю)")
+            else:
+                send_text(chat_id, f"👑 <b>{res['label']}</b> — чистых предложений нет "
+                                   f"(всего совпадений {res['matched']}, всё отсеяно)")
             continue
         for i, a in enumerate(clean, 1):
             if send_flagship_card(chat_id, res["label"], a, i):

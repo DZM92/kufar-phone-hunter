@@ -92,6 +92,7 @@ def collect(client, query):
                     continue
                 images = ad.get("images") or []
                 ads[aid] = {
+                    "id": aid,
                     "price": price, "subject": subject,
                     "link": ad.get("ad_link") or f"https://www.kufar.by/item/{aid}",
                     "ram": param(ad, "phablet_phones_ram"), "mem": param(ad, "phablet_phones_memory"),
