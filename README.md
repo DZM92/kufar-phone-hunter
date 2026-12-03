@@ -19,7 +19,8 @@ export CHAT_ID="<ваш chat_id>"    # можно не задавать — оп
 
 python kufar_parser.py --flagships-digest   # разом прислать сводку низов флагманов
 python kufar_parser.py --hunt-digest        # разом прислать топ выгодных телефонов
-python kufar_parser.py --bot                # интерактивный бот (нужен постоянный процесс)
+python kufar_parser.py --bot                # интерактивный бот + свой мониторинг (нужен постоянный процесс)
+python kufar_parser.py --bot --no-monitor   # только команды, мониторинг оставил в GitHub Actions
 python kufar_parser.py --serve              # один cron-тик (для сервера)
 ```
 
