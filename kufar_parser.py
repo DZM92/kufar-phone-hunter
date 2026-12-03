@@ -313,10 +313,10 @@ def save_state(state: dict, path: str = None, max_entries: int = None):
 
 # ─────────────────────────── Telegram ───────────────────────────────────
 
-def tg_call(method: str, payload: dict, files=None):
-    for attempt in range(1, 4):
+def tg_call(method: str, payload: dict, files=None, timeout: int = 30):
+    for attempt in (1, 2, 3):
         try:
-            r = requests.post(f"{TG_API}/{method}", data=payload, files=files, timeout=30)
+            r = requests.post(f"{TG_API}/{method}", data=payload, files=files, timeout=timeout)
             data = r.json()
             if data.get("ok"):
                 return data
@@ -731,16 +731,20 @@ def run_bot(no_monitor: bool = False):
                 run_cycle()
                 run_flagship_cycle()
                 next_periodic = time.time() + POLL_MINUTES * 60
-            data = tg_call("getUpdates", {"offset": offset + 1, "timeout": 20})
+            # long-poll 25 с на сервере + запас в requests, чтобы не рвать чтение на
+            # нестабильных каналах (в BY к api.telegram.org таймауты — норма)
+            data = tg_call("getUpdates", {"offset": offset + 1, "timeout": 25}, timeout=45)
+            if data is None:
+                time.sleep(3)   # сеть/Telegram штормит — не крутиться впустую
             for upd in (data or {}).get("result") or []:
                 offset = max(offset, int(upd["update_id"]))
                 save_state({"offset": offset}, BOT_STATE_FILE, max_entries=10)
                 try:
                     process_update(upd, allowed)
                 except Exception as e:  # noqa: BLE001
-                    log.error("Ошибка обработки апдейта: %s", e)
+                    log.error("Ошибка обработки апдейта: %s", e, exc_info=True)
         except Exception as e:  # noqa: BLE001
-            log.error("Цикл бота: %s", e)
+            log.error("Цикл бота: %s", e, exc_info=True)
             time.sleep(10)
 
 
@@ -821,8 +825,11 @@ def main():
         return
 
     if args.bot:
-        run_bot(no_monitor=args.no_monitor)
-        return
+        try:
+            run_bot(no_monitor=args.no_monitor)
+        except BaseException as be:  # noqa: BLE001 — падение бота всегда должно быть видно в логе
+            log.exception("БОТ УПАЛ: %s", be)
+            raise
 
     if args.serve:
         serve_once()
