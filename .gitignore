@@ -9,5 +9,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# локальные артефакты автозапуска
+bot.log
+bot.log.old
+
 # ВАЖНО: файлы состояния НЕ игнорируем — их коммитит workflow:
 #   seen_ads.json, flagship_state.json, bot_state.json
