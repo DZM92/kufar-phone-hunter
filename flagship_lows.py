@@ -31,6 +31,9 @@ FLAGSHIP_GROUPS = [
     ("iPhone 16 Pro Max",    "iphone 16 pro max", r"16\s*pro\s*max",                      r""),
     ("iPhone 17 Pro Max",    "iphone 17 pro max", r"17\s*pro\s*max",                      r""),
     ("iPhone 18 Pro Max",    "iphone 18 pro max", r"18\s*pro\s*max",                      r""),
+    # Любые модели с топовым чипом: ищем полным текстом (чип обычно в описании),
+    # поэтому проверка названия — «принять всё, что вернул запрос».
+    ("SD 8 Elite Extreme Gen 6", "snapdragon 8 elite extreme", r".",                     r""),
 ]
 
 # Расширенный список для ручного анализа (python flagship_lows.py --all):
@@ -52,48 +55,56 @@ GROUPS = [
     ("iPhone 18 Pro Max",     "iphone 18 pro max", r"18\s*pro\s*max",                     r""),
 ]
 
-EXCLUDE = re.compile(r"скупка|выкуп|ремонт|запчасти|разблок|прокат|аренда|icloud", re.I)
+EXCLUDE = re.compile(
+    r"скупка|выкуп|ремонт|запчасти|разблок|прокат|аренда|icloud"
+    r"|стекл|чехол|бампер|рамк[аи]\b|аккумулятор|батаре[яи]|тачскрин|дисплей|экран[ау ]"
+    r"|плёнк|пленк|зарядн|кабел|адаптер|холдер|держател|крышк|задн[аия]\s*крышк", re.I)
 # реплики, «мини», муляжи и андроид-поделки — не настоящие флагманы
 FAKE = re.compile(r"реплик|replic|коп[иі][ия]|муляж|\bmini\b|мини\b|андроид|android\s*iphone|multiple camera|не\s*оригинал|non[\s-]*original", re.I)
 TRADEIN = re.compile(r"обмен|трейд", re.I)
 
 
+CATS = ("17010", "17020")   # обе подкатегории смартфонов Kufar
+
+
 def collect(client, query):
-    ads, cursor = {}, None
-    for _ in range(PAGES):
-        p = {"cat": "17010", "lang": "ru", "size": PAGE_SIZE, "sort": "prc.a", "query": query}
-        if cursor:
-            p["cursor"] = cursor
-        data = client._get(p)
-        time.sleep(REQUEST_DELAY)
-        if not data:
-            break
-        for ad in data.get("ads") or []:
-            aid = ad.get("ad_id")
-            try:
-                price = float(ad.get("price_byn")) / 100.0
-            except (TypeError, ValueError):
-                continue
-            if not aid or price < MIN_PRICE_BYN or aid in ads:
-                continue
-            subject = (ad.get("subject") or "").strip()
-            if EXCLUDE.search(subject):
-                continue
-            images = ad.get("images") or []
-            ads[aid] = {
-                "price": price, "subject": subject,
-                "link": ad.get("ad_link") or f"https://www.kufar.by/item/{aid}",
-                "ram": param(ad, "phablet_phones_ram"), "mem": param(ad, "phablet_phones_memory"),
-                "cond": param(ad, "condition"), "region": param(ad, "region"),
-                "time": (ad.get("list_time") or "")[:10],
-                "photo": ("https://rms.kufar.by/v1/list_thumbs_2x/" + images[0]["path"])
-                         if images and images[0].get("path") else None,
-            }
-        pages = (data.get("pagination") or {}).get("pages") or []
-        nxt = next((x for x in pages if x.get("label") == "next"), None)
-        cursor = nxt.get("token") if nxt else None
-        if not cursor:
-            break
+    ads = {}
+    for cat in CATS:                      # обе подкатегории смартфонов
+        cursor = None
+        for _ in range(PAGES):
+            p = {"cat": cat, "lang": "ru", "size": PAGE_SIZE, "sort": "prc.a", "query": query}
+            if cursor:
+                p["cursor"] = cursor
+            data = client._get(p)
+            time.sleep(REQUEST_DELAY)
+            if not data:
+                break
+            for ad in data.get("ads") or []:
+                aid = ad.get("ad_id")
+                try:
+                    price = float(ad.get("price_byn")) / 100.0
+                except (TypeError, ValueError):
+                    continue
+                if not aid or price < MIN_PRICE_BYN or aid in ads:
+                    continue
+                subject = (ad.get("subject") or "").strip()
+                if EXCLUDE.search(subject):
+                    continue
+                images = ad.get("images") or []
+                ads[aid] = {
+                    "price": price, "subject": subject,
+                    "link": ad.get("ad_link") or f"https://www.kufar.by/item/{aid}",
+                    "ram": param(ad, "phablet_phones_ram"), "mem": param(ad, "phablet_phones_memory"),
+                    "cond": param(ad, "condition"), "region": param(ad, "region"),
+                    "time": (ad.get("list_time") or "")[:10],
+                    "photo": ("https://rms.kufar.by/v1/list_thumbs_2x/" + images[0]["path"])
+                             if images and images[0].get("path") else None,
+                }
+            pages = (data.get("pagination") or {}).get("pages") or []
+            nxt = next((x for x in pages if x.get("label") == "next"), None)
+            cursor = nxt.get("token") if nxt else None
+            if not cursor:
+                break
     return list(ads.values())
 
 

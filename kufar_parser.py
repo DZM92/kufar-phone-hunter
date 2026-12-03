@@ -63,7 +63,10 @@ BOT_STATE_FILE = os.getenv("BOT_STATE", "bot_state.json")
 # «низ обновился вниз»: не меньше чем на max(DROP_MIN_BYN, 1% от прежнего низа)
 DROP_MIN_BYN = float(os.getenv("DROP_MIN_BYN", "10"))
 
-CAT_PHONE = "17010"                                        # «Мобильные телефоны»
+# Две подкатегории смартфонов на Kufar: 17010 «Смартфоны» и 17020 «Мобильные
+# телефоны» (свалка). Реальные флагманы встречаются в обеих — сканим обе.
+CATS_PHONE = ("17010", "17020")
+CAT_PHONE = CATS_PHONE[0]                                  # backwards compat
 DIAGONAL_PPD = "30"                                        # 6'' и более
 NFC_PHNFC = "1"                                            # NFC — да
 BRAND_APPLE_PB = "5"
@@ -151,16 +154,17 @@ class KufarClient:
 def build_queries():
     """Матрица запросов: (метка, params) для Snapdragon- и Apple-ветки."""
     queries = []
-    for storage, ppm in STORAGE_PPM.items():
-        for ram, ppr in RAM_PPR.items():
-            base = {"cat": CAT_PHONE, "lang": "ru", "size": PAGE_SIZE, "sort": "prc.a",
-                    "ppd": DIAGONAL_PPD, "phnfc": NFC_PHNFC, "ppm": ppm, "ppr": ppr}
-            # ВНИМАНИЕ: параметр prc в API = ТОЧНОЕ совпадение цены, а не «от».
-            # MIN/MAX_PRICE_BYN отсекаются на стороне клиента (normalize_ad).
-            q_snap = dict(base, query="snapdragon")
-            q_apple = dict(base, pb=BRAND_APPLE_PB)
-            queries.append((f"snapdragon {storage}GB/{ram}GB", q_snap))
-            queries.append((f"apple {storage}GB/{ram}GB", q_apple))
+    for cat in CATS_PHONE:
+        for storage, ppm in STORAGE_PPM.items():
+            for ram, ppr in RAM_PPR.items():
+                base = {"cat": cat, "lang": "ru", "size": PAGE_SIZE, "sort": "prc.a",
+                        "ppd": DIAGONAL_PPD, "phnfc": NFC_PHNFC, "ppm": ppm, "ppr": ppr}
+                # ВНИМАНИЕ: параметр prc в API = ТОЧНОЕ совпадение цены, а не «от».
+                # MIN/MAX_PRICE_BYN отсекаются на стороне клиента (normalize_ad).
+                q_snap = dict(base, query="snapdragon")
+                q_apple = dict(base, pb=BRAND_APPLE_PB)
+                queries.append((f"c{cat} snap {storage}/{ram}", q_snap))
+                queries.append((f"c{cat} apple {storage}/{ram}", q_apple))
     return queries
 
 
