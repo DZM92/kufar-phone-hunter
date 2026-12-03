@@ -313,6 +313,11 @@ def save_state(state: dict, path: str = None, max_entries: int = None):
 
 # ─────────────────────────── Telegram ───────────────────────────────────
 
+# Разрешённые типы апдейтов. Важно: без явного callback_query Telegram может
+# запомнить allowed_updates=["message"] и молча выбрасывать клики по кнопкам.
+ALLOWED_UPDATES = json.dumps(["message", "edited_message", "callback_query"])
+
+
 def tg_call(method: str, payload: dict, files=None, timeout: int = 30):
     for attempt in (1, 2, 3):
         try:
@@ -335,7 +340,7 @@ def tg_call(method: str, payload: dict, files=None, timeout: int = 30):
 
 def find_chat_id():
     """Определяет chat_id по последним входящим сообщениям бота."""
-    data = tg_call("getUpdates", {"timeout": 5, "allowed_updates": "[\"message\"]"})
+    data = tg_call("getUpdates", {"timeout": 5, "allowed_updates": ALLOWED_UPDATES})
     if not data:
         return None
     chats = {}
@@ -731,9 +736,11 @@ def run_bot(no_monitor: bool = False):
                 run_cycle()
                 run_flagship_cycle()
                 next_periodic = time.time() + POLL_MINUTES * 60
-            # long-poll 25 с на сервере + запас в requests, чтобы не рвать чтение на
-            # нестабильных каналах (в BY к api.telegram.org таймауты — норма)
-            data = tg_call("getUpdates", {"offset": offset + 1, "timeout": 25}, timeout=45)
+            # long-poll 25 с на сервере + запас в requests; allowed_updates включает
+            # callback_query — иначе клики по кнопкам Telegram молча выбрасывает
+            data = tg_call("getUpdates",
+                           {"offset": offset + 1, "timeout": 25,
+                            "allowed_updates": ALLOWED_UPDATES}, timeout=45)
             if data is None:
                 time.sleep(3)   # сеть/Telegram штормит — не крутиться впустую
             for upd in (data or {}).get("result") or []:
@@ -756,7 +763,9 @@ def drain_commands(allowed=None, max_batch: int = 20) -> int:
     bstate = load_state(BOT_STATE_FILE)
     offset = int(bstate.get("offset", 0))
     handled = 0
-    data = tg_call("getUpdates", {"offset": offset + 1, "timeout": 0, "limit": max_batch})
+    data = tg_call("getUpdates",
+                   {"offset": offset + 1, "timeout": 0, "limit": max_batch,
+                    "allowed_updates": ALLOWED_UPDATES})
     for upd in (data or {}).get("result") or []:
         offset = max(offset, int(upd["update_id"]))
         try:
