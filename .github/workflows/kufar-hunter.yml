@@ -1,6 +1,6 @@
 name: Kufar Phone Hunter
 
-# Каждые 15 минут: разгрести команды бота (/hunt, /flagship) + полный мониторинг
+# Каждые 15 минут: разгрести команды бота (/hunt, /flagship) + полный мониторинг (tick)
 # (внутренний таймер MONITOR_EVERY_MIN в bot_state.json). GitHub cron может опаздывать
 # на 5-15 мин — это нормально.
 
