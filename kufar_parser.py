@@ -400,8 +400,11 @@ def send_offer(chat_id, a: dict, idx: int):
                                         "parse_mode": "HTML", "disable_web_page_preview": "true"}))
 
 
-def send_text(chat_id, text: str):
-    return tg_call("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+def send_text(chat_id, text: str, keyboard: str = None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+    if keyboard:
+        payload["reply_markup"] = keyboard
+    return tg_call("sendMessage", payload)
 
 
 # ─────────────────────────── Основной цикл ────────────────────────────
@@ -599,43 +602,132 @@ def hunt_now(chat_id=None, dry_run=False, limit_queries: int = 0) -> int:
     return sent
 
 
-HELP_TEXT = ("🤖 <b>Kufar Phone Hunter</b>\n"
-             "Команды:\n"
-             "/hunt — просканить выгодные телефоны прямо сейчас\n"
-             "/flagship — сводка по низам флагманов прямо сейчас\n"
-             "/scan — оба скана подряд\n"
-             "/help — эта справка\n\n"
-             "Ещё я пишу сам: при появлении новых выгодных предложений "
-             "и при обновлении низа рынка по флагманам.")
+MENU_TEXT = ("🤖 <b>Kufar Phone Hunter</b>\n\n"
+             "Слежу за Kufar круглосуточно:\n"
+             "📱 выгодные телефоны — экран 6''+, RAM 8/12/16 ГБ,\n"
+             "     память 128–1024 ГБ, NFC, Snapdragon или Apple A\n"
+             "👑 низы рынка флагманов — 8 моделей\n\n"
+             "Выберите действие 👇 или напишите команду текстом.")
+
+KB_MENU = ('{"inline_keyboard":['
+           '[{"text":"🔎 Выгодные телефоны","callback_data":"/hunt"},'
+           '{"text":"👑 Низы флагманов","callback_data":"/flagship"}],'
+           '[{"text":"📋 Сканировать всё","callback_data":"/scan"}],'
+           '[{"text":"📊 Статус","callback_data":"/status"},'
+           '{"text":"ℹ️ Справка","callback_data":"/help"}]]}')
+
+KB_BACK = '{"inline_keyboard":[[{"text":"🤖 Главное меню","callback_data":"/menu"}]]}'
+
+HELP_TEXT = ("ℹ️ <b>Как пользоваться</b>\n\n"
+             "🔎 <b>Выгодные телефоны</b> (/hunt) — топ самых дешёвых по моим критериям.\n"
+             "👑 <b>Низы флагманов</b> (/flagship) — по 2 самых дешёвых «чистых» "
+             "объявления на каждую модель: OnePlus 16, Honor Magic 9 Pro Max, "
+             "OPPO Find X9 Ultra, vivo X300 Ultra, Xiaomi 17 Ultra, "
+             "iPhone 16/17/18 Pro Max.\n"
+             "📋 <b>Сканировать всё</b> (/scan) — оба скана подряд.\n"
+             "📊 <b>Статус</b> (/status) — когда был последний прогон и что я знаю.\n\n"
+             "Я также пишу сам: при появлении новых выгодных предложений и когда "
+             "низ рынка по флагману опускается.")
+
+
+def send_menu(chat_id):
+    return send_text(chat_id, MENU_TEXT, keyboard=KB_MENU)
+
+
+def setup_commands():
+    """Родной список команд Telegram (подсказка при вводе '/'). Идемпотентно."""
+    payload = json.dumps([
+        {"command": "start", "description": "Главное меню"},
+        {"command": "hunt", "description": "Выгодные телефоны сейчас"},
+        {"command": "flagship", "description": "Низы флагманов сейчас"},
+        {"command": "scan", "description": "Оба скана"},
+        {"command": "status", "description": "Статус мониторинга"},
+        {"command": "help", "description": "Справка"},
+    ])
+    tg_call("setMyCommands", {"commands": payload})
+
+
+def send_status(chat_id):
+    b = load_state(BOT_STATE_FILE)
+    seen = load_state()
+    flag = load_state(FLAGSHIP_STATE_FILE)
+    last = b.get("last_monitor")
+    last_s = (time.strftime("%d.%m %H:%M UTC", time.gmtime(last)) if last
+              else "ещё не запускался")
+    lows = "\n".join(f"  {k}: {v['price']:,.0f} BYN".replace(",", " ")
+                     for k, v in sorted(flag.items(), key=lambda kv: kv[1].get("price", 0)))
+    send_text(chat_id,
+              f"📊 <b>Статус</b>\n"
+              f"⏱ Последний полный прогон: {last_s}\n"
+              f"🔁 Мониторинг: каждые {MONITOR_EVERY_MIN} мин\n"
+              f"👀 Известно объявлений: {len(seen)}\n"
+              f"👑 Зафиксированные низы флагманов:\n{lows or '  —'}",
+              keyboard=KB_BACK)
 
 
 def handle_command(cmd: str, chat_id):
     cmd = cmd.lower()
-    if cmd in ("/start", "/help"):
-        send_text(chat_id, HELP_TEXT)
+    if cmd in ("/start", "/menu"):
+        send_menu(chat_id)
+    elif cmd == "/help":
+        send_text(chat_id, HELP_TEXT, keyboard=KB_BACK)
+    elif cmd == "/status":
+        send_status(chat_id)
     elif cmd == "/hunt":
-        send_text(chat_id, "⏳ Сканирую телефоны, это ~2 минуты…")
+        send_text(chat_id, "⏳ Сканирую телефоны, это ~2 минуты…", keyboard=KB_BACK)
         log.info("/hunt: отправлено %s карточек", hunt_now(chat_id))
     elif cmd in ("/flagship", "/flagmans", "/flagman"):
-        send_text(chat_id, "⏳ Сканирую флагманы, это ~1 минута…")
+        send_text(chat_id, "⏳ Сканирую флагманы, это ~1 минута…", keyboard=KB_BACK)
         log.info("/flagship: отправлено %s карточек", send_flagship_digest(chat_id))
     elif cmd == "/scan":
+        send_text(chat_id, "⏳ Запускаю оба скана…", keyboard=KB_BACK)
         handle_command("/hunt", chat_id)
         handle_command("/flagship", chat_id)
     else:
-        send_text(chat_id, f"Не знаю команду {cmd} — try /help")
+        send_text(chat_id, f"Не знаю команду {cmd}. Выберите кнопку 👇", keyboard=KB_MENU)
 
 
-def run_bot():
-    """Интерактивный режим: команды пользователя + периодический мониторинг."""
+def process_update(upd: dict, allowed: int) -> bool:
+    """Обрабатывает один update: текстовую команду или нажатие кнопки. True — если команда."""
+    cq = upd.get("callback_query")
+    if cq:
+        chat = (cq.get("message") or {}).get("chat") or {}
+        data = (cq.get("data") or "").strip()
+        if chat.get("id") == allowed and data.startswith("/"):
+            tg_call("answerCallbackQuery",
+                    {"callback_query_id": cq["id"], "text": "Выполняю…"})
+            cmd = data.split()[0].split("@")[0]
+            log.info("Кнопка: %s", cmd)
+            handle_command(cmd, allowed)
+            return True
+        return False
+    msg = upd.get("message") or {}
+    chat = msg.get("chat") or {}
+    text = (msg.get("text") or "").strip()
+    if chat.get("id") == allowed and text:
+        if text.startswith("/"):
+            cmd = text.split()[0].split("@")[0]
+            log.info("Команда: %s", cmd)
+            handle_command(cmd, allowed)
+            return True
+        send_menu(allowed)  # любой не-командный текст → показываем меню
+    return False
+
+
+def run_bot(no_monitor: bool = False):
+    """Интерактивный режим: команды пользователя + периодический мониторинг.
+    no_monitor=True — только команды (мониторинг ведёт GitHub Actions; иначе два
+    процесса с разными state-файлами будут дублировать оповещения)."""
     chat_id = resolve_chat_id()
     allowed = int(chat_id)
+    setup_commands()
     offset = int(load_state(BOT_STATE_FILE).get("offset", 0))
     next_periodic = time.time() + POLL_MINUTES * 60
-    log.info("Бот-режим: chat %s, offset %s, мониторинг каждые %s мин", allowed, offset, POLL_MINUTES)
+    log.info("Бот-режим: chat %s, offset %s, мониторинг: %s", allowed, offset,
+             "выключен (только команды)" if no_monitor else f"каждые {POLL_MINUTES} мин")
     while True:
         try:
-            if time.time() >= next_periodic:
+            if not no_monitor and time.time() >= next_periodic:
                 run_cycle()
                 run_flagship_cycle()
                 next_periodic = time.time() + POLL_MINUTES * 60
@@ -643,14 +735,10 @@ def run_bot():
             for upd in (data or {}).get("result") or []:
                 offset = max(offset, int(upd["update_id"]))
                 save_state({"offset": offset}, BOT_STATE_FILE, max_entries=10)
-                msg = upd.get("message") or {}
-                chat = msg.get("chat") or {}
-                text = (msg.get("text") or "").strip()
-                if chat.get("id") != allowed or not text.startswith("/"):
-                    continue
-                cmd = text.split()[0].split("@")[0]
-                log.info("Команда: %s", cmd)
-                handle_command(cmd, allowed)
+                try:
+                    process_update(upd, allowed)
+                except Exception as e:  # noqa: BLE001
+                    log.error("Ошибка обработки апдейта: %s", e)
         except Exception as e:  # noqa: BLE001
             log.error("Цикл бота: %s", e)
             time.sleep(10)
@@ -667,17 +755,11 @@ def drain_commands(allowed=None, max_batch: int = 20) -> int:
     data = tg_call("getUpdates", {"offset": offset + 1, "timeout": 0, "limit": max_batch})
     for upd in (data or {}).get("result") or []:
         offset = max(offset, int(upd["update_id"]))
-        msg = upd.get("message") or {}
-        chat = msg.get("chat") or {}
-        text = (msg.get("text") or "").strip()
-        if chat.get("id") == allowed and text.startswith("/"):
-            cmd = text.split()[0].split("@")[0]
-            log.info("Команда: %s", cmd)
-            try:
-                handle_command(cmd, allowed)
+        try:
+            if process_update(upd, allowed):
                 handled += 1
-            except Exception as e:  # noqa: BLE001 — одна команда не должна ронять тик
-                log.error("Ошибка команды %s: %s", cmd, e)
+        except Exception as e:  # noqa: BLE001 — один апдейт не должен ронять тик
+            log.error("Ошибка обработки апдейта: %s", e)
     bstate["offset"] = offset
     save_state(bstate, BOT_STATE_FILE, max_entries=50)
     return handled
@@ -687,6 +769,7 @@ def serve_once():
     """Один cron-тик: всегда разгребаем команды, а тяжёлый мониторинг — по таймеру
     (не чаще раза в MONITOR_EVERY_MIN, время последнего прогона хранится в bot_state.json)."""
     allowed = int(resolve_chat_id())
+    setup_commands()
     drain_commands(allowed)
     bstate = load_state(BOT_STATE_FILE)
     last = float(bstate.get("last_monitor", 0))
@@ -713,6 +796,7 @@ def main():
     ap.add_argument("--flagships-digest", action="store_true", help="разово: сводка низов по флагманам (карточки)")
     ap.add_argument("--hunt-digest", action="store_true", help="разово: топ выгодных телефонов (карточки)")
     ap.add_argument("--bot", action="store_true", help="бот: команды /hunt /flagship + периодический мониторинг")
+    ap.add_argument("--no-monitor", action="store_true", help="в паре с --bot: только команды, без своего мониторинга")
     ap.add_argument("--serve", action="store_true",
                     help="один cron-тик: разгрести команды + мониторинг по таймеру (для GitHub Actions)")
     args = ap.parse_args()
@@ -737,7 +821,7 @@ def main():
         return
 
     if args.bot:
-        run_bot()
+        run_bot(no_monitor=args.no_monitor)
         return
 
     if args.serve:
