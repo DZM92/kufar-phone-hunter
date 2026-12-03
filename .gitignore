@@ -1,0 +1,13 @@
+# артефакты разведки/отладки
+har-kufar.json
+har2.json
+flagship_lows.json
+kufar-api-report.md
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# ВАЖНО: файлы состояния НЕ игнорируем — их коммитит workflow:
+#   seen_ads.json, flagship_state.json, bot_state.json

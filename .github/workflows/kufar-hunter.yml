@@ -1,0 +1,53 @@
+name: Kufar Phone Hunter
+
+# Каждые 15 минут: разгрести команды бота (/hunt, /flagship) + мониторинг раз в 30 мин
+# (внутренний таймер в bot_state.json → MONITOR_EVERY_MIN). GitHub cron может опаздывать
+# на 5-15 мин под нагрузкой — это нормально.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}          # ручной запуск из вкладки Actions
+
+permissions:
+  contents: write                # коммитим файлы состояния обратно в репозиторий
+
+# Не отменяем выполняющийся прогон — иначе отправка оборвётся без записи state и будут дубли.
+concurrency:
+  group: kufar
+  cancel-in-progress: false
+
+jobs:
+  serve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Serve tick (commands + monitoring)
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          MONITOR_EVERY_MIN: "25"
+          MIN_PRICE_BYN: "200"
+          TOP_N: "10"
+        run: python kufar_parser.py --serve
+
+      - name: Save state
+        if: always()             # сохраняем даже если шаг выше упал на полпути
+        run: |
+          git config user.name "kufar-bot"
+          git config user.email "kufar-bot@users.noreply.github.com"
+          git add -A seen_ads.json flagship_state.json bot_state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "state: $(date -u +%FT%TZ)"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin ${{ github.ref_name }} && git push && break
+              echo "retry push $i"; sleep 5
+            done
+          fi
