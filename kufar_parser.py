@@ -53,7 +53,7 @@ MAX_PRICE_BYN = float(os.getenv("MAX_PRICE_BYN", "0"))     # 0 = без верх
 TOP_N = int(os.getenv("TOP_N", "10"))                      # максимум объявлений за цикл
 MAX_PER_MODEL = int(os.getenv("MAX_PER_MODEL", "2"))       # не более N объявлений одной модели
 POLL_MINUTES = int(os.getenv("POLL_MINUTES", "25"))
-MONITOR_EVERY_MIN = int(os.getenv("MONITOR_EVERY_MIN", "25"))  # как часто тяжёлый мониторинг в режиме --serve
+MONITOR_EVERY_MIN = int(os.getenv("MONITOR_EVERY_MIN", "15"))  # как часто тяжёлый мониторинг в режиме --serve
 PAGE_SIZE = 50                                             # макс. размер страницы API Kufar
 PAGES_PER_QUERY = int(os.getenv("PAGES_PER_QUERY", "3"))    # страниц на каждый запрос
 REQUEST_DELAY = float(os.getenv("REQUEST_DELAY", "1.2"))   # пауза между запросами к Kufar, сек

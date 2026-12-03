@@ -1,8 +1,9 @@
 name: Kufar Phone Hunter
 
-# Каждые 15 минут: разгрести команды бота (/hunt, /flagship) + мониторинг раз в 30 мин
-# (внутренний таймер в bot_state.json → MONITOR_EVERY_MIN). GitHub cron может опаздывать
-# на 5-15 мин под нагрузкой — это нормально.
+# Каждые 15 минут: разгрести команды бота (/hunt, /flagship) + полный мониторинг
+# (внутренний таймер MONITOR_EVERY_MIN в bot_state.json). GitHub cron может опаздывать
+# на 5-15 мин — это нормально.
+
 on:
   schedule:
     - cron: "*/15 * * * *"
@@ -33,7 +34,7 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-          MONITOR_EVERY_MIN: "25"
+          MONITOR_EVERY_MIN: "15"
           MIN_PRICE_BYN: "200"
           TOP_N: "10"
         run: python kufar_parser.py --serve

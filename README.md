@@ -34,7 +34,7 @@ python kufar_parser.py --serve              # один cron-тик (для се�
    - `CHAT_ID` — ваш chat_id (узнать: `python kufar_parser.py --find-chat`).
 4. Готово. Workflow запускается каждые 15 минут:
    - на каждом тике разгребает команды бота (`/hunt`, `/flagship`…);
-   - тяжёлый мониторинг — раз в 30 мин (таймер `MONITOR_EVERY_MIN` в `bot_state.json`).
+   - тяжёлый мониторинг — раз в 15 мин (таймер `MONITOR_EVERY_MIN` в `bot_state.json`).
 
 ### Нюансы бесплатного хостинга
 - **Задержка команд.** На cron команда отрабатывает на ближайшем тике (до ~15 мин),
