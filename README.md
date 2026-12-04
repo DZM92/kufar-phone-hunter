@@ -22,6 +22,8 @@ python kufar_parser.py --hunt-digest        # разом прислать топ
 python kufar_parser.py --bot                # интерактивный бот + свой мониторинг (нужен постоянный процесс)
 python kufar_parser.py --bot --no-monitor   # только команды, мониторинг оставил в GitHub Actions
 python kufar_parser.py --serve              # один cron-тик (для сервера)
+# Ежедневно в 9:00 по Минску облако шлёт текстовый дайджест (топ-10 + низы
+# флагманов), час настраивается env DAILY_HOUR; разово: --daily-digest
 ```
 
 Команды в боте: `/hunt`, `/flagship`, `/scan`, `/help`.
