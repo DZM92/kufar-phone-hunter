@@ -54,6 +54,7 @@ TOP_N = int(os.getenv("TOP_N", "10"))                      # максимум о
 MAX_PER_MODEL = int(os.getenv("MAX_PER_MODEL", "2"))       # не более N объявлений одной модели
 POLL_MINUTES = int(os.getenv("POLL_MINUTES", "25"))
 MONITOR_EVERY_MIN = int(os.getenv("MONITOR_EVERY_MIN", "15"))  # как часто тяжёлый мониторинг в режиме --serve
+DAILY_HOUR = int(os.getenv("DAILY_HOUR", "9"))   # час (Минск, UTC+3) ежедневной сводки-отчёта
 PAGE_SIZE = 50                                             # макс. размер страницы API Kufar
 PAGES_PER_QUERY = int(os.getenv("PAGES_PER_QUERY", "3"))    # страниц на каждый запрос
 REQUEST_DELAY = float(os.getenv("REQUEST_DELAY", "1.2"))   # пауза между запросами к Kufar, сек
@@ -811,6 +812,56 @@ def drain_commands(allowed=None, max_batch: int = 20) -> int:
     return handled
 
 
+def minsk_now():
+    """(YYYY-MM-DD, hour) по Минску (UTC+3, без DST — фиксированный оффсет)."""
+    t = time.gmtime(time.time() + 3 * 3600)
+    return f"{t.tm_year:04d}-{t.tm_mon:02d}-{t.tm_mday:02d}", t.tm_hour
+
+
+def build_daily_digest() -> str:
+    """Текст ежедневного отчёта: топ выгодных телефонов + текущие низы флагманов."""
+    from html import escape as esc
+    lines = [f"📊 <b>Ежедневный дайджест Kufar — {minsk_now()[0]}</b>"]
+    top = rank_offers(fetch_all())
+    lines.append("\n🔎 <b>Выгодные телефоны — топ-10</b>")
+    for i, a in enumerate(top, 1):
+        lines.append(f"{i}. <a href=\"{a['link']}\">{a['price']:,.0f}".replace(",", " ")
+                     + f" BYN</a> — {esc(a['subject'])[:55]}")
+    import flagship_lows
+    client = flagship_lows.KufarClient()
+    lines.append("\n👑 <b>Низы флагманов</b>")
+    for group in flagship_lows.FLAGSHIP_GROUPS:
+        res = flagship_lows.analyze_group(client, group)
+        if res["clean"]:
+            best = res["clean"][0]
+            lines.append("👑 " + esc(res["label"]) + f" — <a href=\"{best['link']}\">"
+                         + f"{best['price']:,.0f}".replace(",", " ") + " BYN</a> "
+                         + esc(best["subject"])[:40])
+        else:
+            lines.append("👑 " + esc(res["label"]) + " — нет чистых предложений")
+    return "\n".join(lines)
+
+
+def maybe_daily_digest(allowed: int) -> bool:
+    """Шлёт дайджест раз в сутки, начиная с DAILY_HOUR по Минску. Факт отправки —
+    в bot_state.json(last_daily=дата), повтор в тот же день исключён."""
+    day, hour = minsk_now()
+    if hour < DAILY_HOUR and os.getenv("DAILY_FORCE") != "1":
+        return False
+    bstate = load_state(BOT_STATE_FILE)
+    if bstate.get("last_daily") == day and os.getenv("DAILY_FORCE") != "1":
+        return False
+    text = build_daily_digest()
+    if not send_text(allowed, text):
+        log.error("Ежедневный дайджест не отправлен — повторим на следующем тике")
+        return False
+    bstate = load_state(BOT_STATE_FILE)
+    bstate["last_daily"] = day
+    save_state(bstate, BOT_STATE_FILE, max_entries=50)
+    log.info("Ежедневный дайджест отправлен (%s)", day)
+    return True
+
+
 def serve_once():
     """Один cron-тик: всегда разгребаем команды, а тяжёлый мониторинг — по таймеру
     (не чаще раза в MONITOR_EVERY_MIN, время последнего прогона хранится в bot_state.json)."""
@@ -829,6 +880,7 @@ def serve_once():
         save_state(bstate, BOT_STATE_FILE, max_entries=50)
     else:
         log.info("Мониторинг пропущен: прошло %.1f мин из %s", (now - last) / 60, MONITOR_EVERY_MIN)
+    maybe_daily_digest(allowed)
 
 
 def main():
@@ -841,6 +893,7 @@ def main():
     ap.add_argument("--hunter-only", action="store_true", help="только подборка выгодных телефонов")
     ap.add_argument("--flagships-digest", action="store_true", help="разово: сводка низов по флагманам (карточки)")
     ap.add_argument("--hunt-digest", action="store_true", help="разово: топ выгодных телефонов (карточки)")
+    ap.add_argument("--daily-digest", action="store_true", help="разово: ежедневный текстовый дайджест")
     ap.add_argument("--bot", action="store_true", help="бот: команды /hunt /flagship + периодический мониторинг")
     ap.add_argument("--no-monitor", action="store_true", help="в паре с --bot: только команды, без своего мониторинга")
     ap.add_argument("--serve", action="store_true",
@@ -864,6 +917,11 @@ def main():
     if args.hunt_digest:
         log.info("Охота: %s карточек",
                  hunt_now(dry_run=args.dry_run, limit_queries=args.limit_queries))
+        return
+
+    if args.daily_digest:
+        sent = maybe_daily_digest(int(resolve_chat_id()))
+        log.info("Ежедневный дайджест: %s", "отправлен" if sent else "пропущен (уже был сегодня)")
         return
 
     if args.bot:
