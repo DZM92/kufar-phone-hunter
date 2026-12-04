@@ -84,6 +84,10 @@ RAM_PPR = {8: "30", 12: "45", 16: "50"}
 
 OK_STORAGE_GB = set(STORAGE_PPM)                             # {128,256,512,1024}
 OK_RAM_GB = set(RAM_PPR)                                     # {8,12,16}
+# iPhone допускается только в 16/17/18 Pro Max (уточнение пользователя) — иные
+# модели/поколения Apple в рассылку не попадают. Слово «iphone» в заголовке не
+# обязательно: ветку уже отсекает is_apple (бренд=Apple или «айфон» в названии).
+APPLE_OK_RX = re.compile(r"1[678][\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", re.I)
 STATE_MAX_ENTRIES = 8000                                     # сколько id хранить в seen_ads.json
 
 # Спам/мусор в заголовках (редактируется при необходимости)
@@ -245,6 +249,11 @@ def normalize_ad(ad: dict):
 
     is_apple = brand.lower() == "apple" or re.search(r"\biphone\b|\bайфон\b", subject, re.I)
     if is_apple:
+        # iPhone шлём строго 16/17/18 Pro Max (прямое указание пользователя);
+        # остальные модели/поколения Apple отбраковываются, даже если проходят
+        # по RAM/памяти/NFC/диагонали.
+        if not APPLE_OK_RX.search(subject):
+            return None
         cpu = "Apple A-series"
     elif re.search(r"snapdragon|снан?др?а?гон", subject, re.I):
         cpu = "Snapdragon"

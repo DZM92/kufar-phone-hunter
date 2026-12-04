@@ -28,12 +28,15 @@ FLAGSHIP_GROUPS = [
     ("OPPO Find X9 Ultra",   "find x9 ultra",     r"x9\s*ultra",                          r""),
     ("vivo X300 Ultra",      "vivo x300 ultra",   r"x300\s*ultra",                        r"\bfe\b|x300\s*,|x300\s+x300"),
     ("Xiaomi 17 Ultra",      "xiaomi 17 ultra",   r"17\s*ultra",                          r"1[45]\s*ultra"),
-    ("iPhone 16 Pro Max",    "iphone 16 pro max", r"16\s*pro\s*max",                      r""),
-    ("iPhone 17 Pro Max",    "iphone 17 pro max", r"17\s*pro\s*max",                      r""),
-    ("iPhone 18 Pro Max",    "iphone 18 pro max", r"18\s*pro\s*max",                      r""),
+    # iPhone — строго 16/17/18 Pro Max с привязкой к бренду (посторонние
+    # «17 Pro Max» у других марок не должны попадать в группу).
+    ("iPhone 16 Pro Max",    "iphone 16 pro max", r"(?:iphone|айфон)[\s\-]*16[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
+    ("iPhone 17 Pro Max",    "iphone 17 pro max", r"(?:iphone|айфон)[\s\-]*17[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
+    ("iPhone 18 Pro Max",    "iphone 18 pro max", r"(?:iphone|айфон)[\s\-]*18[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
     # Любые модели с топовым чипом: ищем полным текстом (чип обычно в описании),
     # поэтому проверка названия — «принять всё, что вернул запрос».
-    ("SD 8 Elite Extreme Gen 6", "snapdragon 8 elite extreme", r".",                     r""),
+    # iPhone сюда не пускаем: для Apple допустимы только три Pro Max-группы выше.
+    ("SD 8 Elite Extreme Gen 6", "snapdragon 8 elite extreme", r".",                     r"iphone|айфон"),
 ]
 
 # Расширенный список для ручного анализа (python flagship_lows.py --all):
@@ -50,9 +53,9 @@ GROUPS = [
     ("vivo X300 Pro",         "vivo x300",        r"x300\s*pro\b",                        r"ultra|\bfe\b"),
     ("Xiaomi 17 Ultra",       "xiaomi 17 ultra",  r"17\s*ultra",                          r"1[45]\s*ultra"),
     ("Xiaomi 17 Pro",         "xiaomi 17",        r"(?<!note\s)17\s*pro\b",               r"ultra|max|note|redmi"),
-    ("iPhone 16 Pro Max",     "iphone 16 pro max", r"16\s*pro\s*max",                     r""),
-    ("iPhone 17 Pro Max",     "iphone 17 pro max", r"17\s*pro\s*max",                     r""),
-    ("iPhone 18 Pro Max",     "iphone 18 pro max", r"18\s*pro\s*max",                     r""),
+    ("iPhone 16 Pro Max",     "iphone 16 pro max", r"(?:iphone|айфон)[\s\-]*16[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
+    ("iPhone 17 Pro Max",     "iphone 17 pro max", r"(?:iphone|айфон)[\s\-]*17[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
+    ("iPhone 18 Pro Max",     "iphone 18 pro max", r"(?:iphone|айфон)[\s\-]*18[\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", r""),
 ]
 
 EXCLUDE = re.compile(
