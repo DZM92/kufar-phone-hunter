@@ -38,7 +38,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 
@@ -55,6 +55,13 @@ MAX_PER_MODEL = int(os.getenv("MAX_PER_MODEL", "2"))       # не более N �
 POLL_MINUTES = int(os.getenv("POLL_MINUTES", "25"))
 MONITOR_EVERY_MIN = int(os.getenv("MONITOR_EVERY_MIN", "15"))  # как часто тяжёлый мониторинг в режиме --serve
 DAILY_HOUR = int(os.getenv("DAILY_HOUR", "9"))   # час (Минск, UTC+3) ежедневной сводки-отчёта
+
+# ── 🆕 Новинки: свежие публикации/поднятия, подходящие по критериям ──
+NEW_MAX_PRICE = float(os.getenv("NEW_MAX_PRICE", "3000"))  # потолок цены для канала, BYN
+NEW_WINDOW_H = float(os.getenv("NEW_WINDOW_H", "26"))      # окно свежести, часов
+NEW_PER_TICK = int(os.getenv("NEW_PER_TICK", "5"))         # карточек за один тик
+NEW_PAGES = int(os.getenv("NEW_PAGES", "3"))               # страниц ленты по дате (×100)
+NEW_STATE_FILE = "new_ads.json"
 PAGE_SIZE = 50                                             # макс. размер страницы API Kufar
 PAGES_PER_QUERY = int(os.getenv("PAGES_PER_QUERY", "3"))    # страниц на каждый запрос
 REQUEST_DELAY = float(os.getenv("REQUEST_DELAY", "1.2"))   # пауза между запросами к Kufar, сек
@@ -651,7 +658,8 @@ MENU_TEXT = ("🤖 <b>Kufar Phone Hunter</b>\n\n"
 KB_MENU = ('{"inline_keyboard":['
            '[{"text":"🔎 Выгодные телефоны","callback_data":"/hunt"},'
            '{"text":"👑 Низы флагманов","callback_data":"/flagship"}],'
-           '[{"text":"📋 Сканировать всё","callback_data":"/scan"}],'
+           '[{"text":"🆕 Новинки за сутки","callback_data":"/new"},'
+          '{"text":"📋 Сканировать всё","callback_data":"/scan"}],'
            '[{"text":"📊 Статус","callback_data":"/status"},'
            '{"text":"ℹ️ Справка","callback_data":"/help"}]]}')
 
@@ -663,6 +671,8 @@ HELP_TEXT = ("ℹ️ <b>Как пользоваться</b>\n\n"
              "объявления на каждую модель: OnePlus 16, Honor Magic 9 Pro Max, "
              "OPPO Find X9 Ultra, vivo X300 Ultra, Xiaomi 17 Ultra, "
              "iPhone 16/17/18 Pro Max.\n"
+             "🆕 <b>Новинки</b> (/new) — всё свежее за сутки (до 3000 р.), "
+             "мониторинг присылает их сам.\n"
              "📋 <b>Сканировать всё</b> (/scan) — оба скана подряд.\n"
              "📊 <b>Статус</b> (/status) — когда был последний прогон и что я знаю.\n\n"
              "Я также пишу сам: при появлении новых выгодных предложений и когда "
@@ -679,6 +689,7 @@ def setup_commands():
         {"command": "start", "description": "Главное меню"},
         {"command": "hunt", "description": "Выгодные телефоны сейчас"},
         {"command": "flagship", "description": "Низы флагманов сейчас"},
+        {"command": "new", "description": "Новинки за 24 часа"},
         {"command": "scan", "description": "Оба скана"},
         {"command": "status", "description": "Статус мониторинга"},
         {"command": "help", "description": "Справка"},
@@ -718,6 +729,12 @@ def handle_command(cmd: str, chat_id):
     elif cmd in ("/flagship", "/flagmans", "/flagman"):
         send_text(chat_id, "⏳ Сканирую флагманы, это ~1 минута…", keyboard=KB_BACK)
         log.info("/flagship: отправлено %s карточек", send_flagship_digest(chat_id))
+    elif cmd in ("/new", "/новинки"):
+        send_text(chat_id, "⏳ Сканирую новинки за сутки…", keyboard=KB_BACK)
+        n = monitor_new_arrivals(chat_id, per_tick=10)
+        log.info("/new: отправлено %s карточек", n)
+        if n == 0:
+            send_text(chat_id, "За последние сутки новых подходящих нет — рынок тише.", keyboard=KB_BACK)
     elif cmd == "/scan":
         send_text(chat_id, "⏳ Запускаю оба скана…", keyboard=KB_BACK)
         handle_command("/hunt", chat_id)
@@ -862,6 +879,84 @@ def maybe_daily_digest(allowed: int) -> bool:
     return True
 
 
+def fetch_new_arrivals() -> dict:
+    """{str(id): объявление} из ленты по дате (sort=lst.d) за последние NEW_WINDOW_H ч.
+    Проходит базовые критерии (normalize_ad), Snapdragon/Apple — явно в заголовке
+    или описании; цена не выше NEW_MAX_PRICE."""
+    client = KufarClient()
+    cutoff = datetime.utcnow() - timedelta(hours=NEW_WINDOW_H)
+    out = {}
+    for cat in CATS_PHONE:
+        cursor = None
+        for _page in range(NEW_PAGES):
+            params = {"cat": cat, "lang": "ru", "size": 100, "sort": "lst.d"}
+            if cursor:
+                params["cursor"] = cursor
+            data = client._get(params)
+            time.sleep(REQUEST_DELAY)
+            if not data:
+                break
+            stop = False
+            for ad in data.get("ads") or []:
+                try:
+                    dt = datetime.strptime(ad.get("list_time") or "",
+                                           "%Y-%m-%dT%H:%M:%SZ")
+                except ValueError:
+                    continue
+                if dt < cutoff:
+                    stop = True
+                    break
+                norm = normalize_ad(ad)
+                if not norm or norm["price"] > NEW_MAX_PRICE:
+                    continue
+                text = norm["subject"] + " " + (ad.get("body") or ad.get("body_short") or "")
+                if not (norm["is_apple"] or re.search(r"snapdragon|снапд?ра?гон", text, re.I)):
+                    continue
+                out[str(norm["id"])] = norm
+            if stop:
+                break
+            plist = (data.get("pagination") or {}).get("pages") or []
+            nxt = next((x for x in plist if x.get("label") == "next"), None)
+            cursor = nxt.get("token") if nxt else None
+            if not cursor:
+                break
+    return out
+
+
+def monitor_new_arrivals(chat_id, per_tick: int = None) -> int:
+    """Канал «🆕 Новинки»: шлём свежие подходящие объявления, которые ещё не показывали.
+    Первый запуск — только NEW_PER_TICK самых дешёвых, остальное запоминаем (без шторма)."""
+    limit = NEW_PER_TICK if per_tick is None else per_tick
+    found = fetch_new_arrivals()
+    state = load_state(NEW_STATE_FILE)
+    first_run = not state
+    fresh = [a for i, a in found.items() if i not in state]
+    fresh.sort(key=lambda a: a["price"])
+    log.info("Новинки: в окне %s, не показано %s", len(found), len(fresh))
+    if not fresh:
+        return 0
+    batch = fresh[:limit]
+    if first_run:
+        for i in found:
+            state[i] = int(time.time())
+        save_state(state, NEW_STATE_FILE)
+        log.info("Первый запуск: %s старых новинок запомнены без отправки",
+                 len(found) - len(batch))
+    cap = f"{NEW_MAX_PRICE:,.0f}".replace(",", " ")
+    send_text(chat_id, f"🆕 <b>Новинки Куфара</b> (за {int(NEW_WINDOW_H)} ч, до {cap} р.) — "
+                       f"{len(batch)} из {len(fresh)} новых")
+    sent = 0
+    for i, a in enumerate(batch, 1):
+        if send_offer(chat_id, a, i):
+            sent += 1
+        if not first_run:
+            state[str(a["id"])] = int(time.time())
+            save_state(state, NEW_STATE_FILE)
+        time.sleep(2.5)
+    log.info("Новинки: отправлено %s из %s", sent, len(batch))
+    return sent
+
+
 def serve_once():
     """Один cron-тик: всегда разгребаем команды, а тяжёлый мониторинг — по таймеру
     (не чаще раза в MONITOR_EVERY_MIN, время последнего прогона хранится в bot_state.json)."""
@@ -875,6 +970,7 @@ def serve_once():
         log.info("Мониторинг (прошло %.0f мин)", (now - last) / 60 if last else -1)
         run_cycle()
         run_flagship_cycle()
+        monitor_new_arrivals(allowed)
         bstate = load_state(BOT_STATE_FILE)          # перечитываем: команды могли обновить offset
         bstate["last_monitor"] = now
         save_state(bstate, BOT_STATE_FILE, max_entries=50)
@@ -894,6 +990,7 @@ def main():
     ap.add_argument("--flagships-digest", action="store_true", help="разово: сводка низов по флагманам (карточки)")
     ap.add_argument("--hunt-digest", action="store_true", help="разово: топ выгодных телефонов (карточки)")
     ap.add_argument("--daily-digest", action="store_true", help="разово: ежедневный текстовый дайджест")
+    ap.add_argument("--new-digest", action="store_true", help="разово: новинки за 24 часа (карточки)")
     ap.add_argument("--bot", action="store_true", help="бот: команды /hunt /flagship + периодический мониторинг")
     ap.add_argument("--no-monitor", action="store_true", help="в паре с --bot: только команды, без своего мониторинга")
     ap.add_argument("--serve", action="store_true",
@@ -922,6 +1019,11 @@ def main():
     if args.daily_digest:
         sent = maybe_daily_digest(int(resolve_chat_id()))
         log.info("Ежедневный дайджест: %s", "отправлен" if sent else "пропущен (уже был сегодня)")
+        return
+
+    if args.new_digest:
+        n = monitor_new_arrivals(int(resolve_chat_id()), per_tick=10)
+        log.info("Новинки: %s карточек", n)
         return
 
     if args.bot:
