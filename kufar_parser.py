@@ -90,6 +90,10 @@ OK_RAM_GB = set(RAM_PPR)                                     # {8,12,16}
 # обязательно: ветку уже отсекает is_apple (бренд=Apple или «айфон» в названии).
 APPLE_OK_RX = re.compile(r"1[678][\s\-]*(?:pro|про)[\s\-]*(?:max|макс)", re.I)
 STATE_MAX_ENTRIES = 8000                                     # сколько id хранить в seen_ads.json
+# Автосборка памяти: записи об объявлениях, которых нет в выдаче дольше PURGE_DAYS
+# суток, удаляются из seen_ads.json и new_ads.json (и, следом, из коммита состояния
+# в репозитории). Живые лоты продлевают отметку и не удаляются — повторов не будет.
+PURGE_DAYS = float(os.getenv("PURGE_DAYS", "7"))
 
 # Спам/мусор в заголовках (редактируется при необходимости)
 EXCLUDE_TITLE_RES = [
@@ -333,6 +337,63 @@ def save_state(state: dict, path: str = None, max_entries: int = None):
     os.replace(tmp, path)  # атомарная запись — не бьём файл при обрыве
 
 
+def refresh_and_prune(state: dict, active_ids, days: float = None,
+                      path: str = None) -> int:
+    """Самоочистка памяти. Объявления, которые всё ещё в выдаче (active_ids),
+    продлеваем на «сейчас», чтобы живой дешёвый лот не удалился и не прислался
+    повторно. Удаляем лишь то, чего нет в выдаче дольше `days` суток. Возвращает
+    число удалённых записей. Файл перезаписывается только при изменениях."""
+    days = PURGE_DAYS if days is None else days
+    if days <= 0:                                    # PURGE_DAYS=0 — очистка отключена
+        return 0
+    now = int(time.time())
+    changed = False
+    for aid in active_ids:
+        key = str(aid)
+        if key in state and state[key] != now:
+            state[key] = now
+            changed = True
+    cutoff = now - int(days * 86400)
+    stale = [k for k, v in state.items()
+             if isinstance(v, (int, float)) and v < cutoff]
+    for k in stale:
+        del state[k]
+    if stale:
+        log.info("Самоочистка: удалено %s записей старше %s сут — %s",
+                 len(stale), int(days), path or STATE_FILE)
+    if stale or changed:
+        save_state(state, path)
+    return len(stale)
+
+
+def startup_purge():
+    """Однократная сборка мусора при старте процесса (и на ПК-боте, и на серверном
+    тике): вычищаем записи об объявлениях старше PURGE_DAYS суток. Здесь без сети и
+    без активного множества — чистим строго по возрасту. Мониторинг-цикл затем
+    продлевает живые лоты (refresh_and_prune), так что повтор не вырастет сам собой;
+    недельный лот, живущий на площадке дольше недели, — сознательная плата за чистоту."""
+    if PURGE_DAYS <= 0:
+        return 0
+    total = 0
+    now = int(time.time())
+    cutoff = now - int(PURGE_DAYS * 86400)
+    for path in (STATE_FILE, NEW_STATE_FILE):
+        st = load_state(path)
+        if not st:
+            continue
+        stale = [k for k, v in st.items()
+                 if isinstance(v, (int, float)) and v < cutoff]
+        for k in stale:
+            del st[k]
+        if stale:
+            save_state(st, path)
+            total += len(stale)
+    if total:
+        log.info("Стартовая самоочистка: удалено %s записей старше %s сут", total,
+                 int(PURGE_DAYS))
+    return total
+
+
 # ─────────────────────────── Telegram ───────────────────────────────────
 
 # Разрешённые типы апдейтов. Важно: без явного callback_query Telegram может
@@ -460,6 +521,9 @@ def run_cycle(dry_run: bool = False, limit_queries: int = 0) -> int:
     log.info("Сбор объявлений с Kufar ...")
     ads = fetch_all(limit_queries=limit_queries)
     log.info("Всего подходящих объявлений: %s", len(ads))
+    if not dry_run:
+        # память: живые лоты продлеваем, исчезнувшие >7 сут удаляем из seen_ads
+        refresh_and_prune(state, ads.keys())
     top = rank_offers(ads)
     new = [a for a in top if str(a["id"]) not in state]
     client = KufarClient()
@@ -966,6 +1030,9 @@ def monitor_new_arrivals(chat_id, per_tick: int = None) -> int:
     limit = NEW_PER_TICK if per_tick is None else per_tick
     found = fetch_new_arrivals()
     state = load_state(NEW_STATE_FILE)
+    # тот же самоочиститель: из канала «Новинки» окна старше недели всё равно
+    # не возвращаются — чистим смело, дублей это не рождает
+    refresh_and_prune(state, found.keys(), path=NEW_STATE_FILE)
     first_run = not state
     fresh = [a for i, a in found.items() if i not in state]
     fresh.sort(key=lambda a: a["price"])
@@ -1036,6 +1103,8 @@ def main():
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname).3s %(message)s")
+
+    startup_purge()          # память: подчищаем недельный мусор до любой работы
 
     if args.find_chat:
         cid = find_chat_id()
