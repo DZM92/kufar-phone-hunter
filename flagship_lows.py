@@ -8,6 +8,7 @@
 """
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
@@ -65,6 +66,71 @@ EXCLUDE = re.compile(
 # реплики, «мини», муляжи и андроид-поделки — не настоящие флагманы
 FAKE = re.compile(r"реплик|replic|коп[иі][ия]|муляж|\bmini\b|мини\b|андроид|android\s*iphone|multiple camera|не\s*оригинал|non[\s-]*original", re.I)
 TRADEIN = re.compile(r"обмен|трейд", re.I)
+
+# ── Скан описаний: объявления с дефектами в рассылку не попадают (просьба
+# пользователя от 05.12). Ищем по заголовку + полному тексту описания. ──
+DEFECT_CHECK_TOP = int(os.getenv("DEFECT_CHECK_TOP", "6"))  # сколько самых дешёвых проверять на группу
+# Царапины сюда НЕ включены сознательно: они есть у 90% б/у, фильтр съел бы и
+# нормальные предложения. Добавим по одной фразе, если захотите.
+DEFECT_RX = re.compile(
+    r"биты[ймаяееоыху]|разбит\w*|трещин\w*|тресн[уио]\w*|скол(?:а|и|ов|у|ом|ик[аи]?|ики)?(?![ь])"
+    r"|залит\w*|утоплен\w*|пот[ёe]к\w*|деград\w*|выгор[её]л\w*|выгара?ет"
+    r"|пятн\w*\s+(?:на\s+)?экран|(?:чёрн|черн|тёмн|темн)\w*\s+пятн"
+    r"|не\s+работает|не\s+включ|не\s+реагирует|не\s+отвеча|нерабоч\w*|не\s+держит|плохо\s+держит"
+    r"|не\s+заряжа|не\s+ловит|не\s+видит\s+(?:sim|сеть|карту)|нет\s+(?:звука|связи|сет)"
+    r"|хрипит|отходит|откле[ии]\w*|перестал|нужен\s+ремонт|требуется\s+ремонт"
+    r"|дефект\w*|недостатк\w*|нюанс\w*|неисправн\w*|после\s+воды|вход\w*\s+в\s+воду", re.I)
+# Отрицание засчитывается ТОЛЬКО когда «нет/без/не» стоит вплотную к конкретному
+# дефектному слову, с любой стороны: «без дефектов», «дефектов нет», «не битый»,
+# «без сколов». Простое «не» в фразе реальный дефект («не включается») НЕ глушит.
+NEG_RX = re.compile(
+    r"(?:без|не|нет|никак\w*|никаких|отсутству\w*|не\s+было|не\s+обнаружено)\s+"
+    r"(?:каких[-\s]?либо\s+|абсолютно\s+|особых\s+|явных\s+|критич\w+\s+|существенн\w+\s+)?"
+    r"[а-яё']{0,6}?(?:дефект|недостатк|скол|трещин|нюанс|бит|залит|утоплен|откле|выгор|неисправн)"
+    r"|(?:дефект|недостатк|скол|трещин|нюанс)\w*\s+(?:абсолютно\s+)?(?:не|нет)\b",
+    re.I)
+BATT_RX = re.compile(r"(?:акб|батар[ея]|батарейк[аи]|аккумулятор[ау]?)\D{0,12}?(\d{2,3})\s*(?:%|процент)", re.I)
+_BODY_CACHE = {}
+
+
+def get_ad_body(client, ad_id):
+    """Полный текст описания объявления (Kufar не отдаёт его в поиске — берём из
+    JSON внутри страницы). Пустая строка при любой ошибке: недоступное описание
+    не должно блокировать рассылку."""
+    if ad_id in _BODY_CACHE:
+        return _BODY_CACHE[ad_id]
+    body = ""
+    try:
+        r = client.session.get(f"https://www.kufar.by/item/{ad_id}", timeout=30)
+        if r.status_code == 200:
+            m = re.search(r'"body"\s*:\s*"((?:[^"\\]|\\.)*)"', r.text)
+            if m:
+                try:
+                    body = json.loads('"' + m.group(1) + '"')
+                except ValueError:
+                    body = m.group(1)
+        time.sleep(REQUEST_DELAY)
+    except Exception as e:            # сеть/парсинг — считаем «дефектов не видно»
+        log = getattr(client, "log", None)
+        if log:
+            log.warning("описание %s: %s", ad_id, e)
+    _BODY_CACHE[ad_id] = body
+    return body
+
+
+def defect_reason(client, ad):
+    """Причина-маркер дефекта по заголовку+описанию либо '' (чисто).
+    Текст режем на короткие фразы: отрицание («дефектов нет», «не битый»)
+    обнуляет срабатывание только внутри своей фразы."""
+    text = (ad["subject"] + ". " + get_ad_body(client, ad["id"])).lower()
+    for clause in re.split(r"[.,;!\n?:]", text):
+        m = DEFECT_RX.search(clause)
+        if m and not NEG_RX.search(clause):
+            return m.group(0)[:24]
+    mb = BATT_RX.search(text)
+    if mb and 20 <= int(mb.group(1)) <= 89:
+        return "акб " + mb.group(1) + "%"
+    return ""
 
 
 CATS = ("17010", "17020")   # обе подкатегории смартфонов Kufar
@@ -129,8 +195,16 @@ def analyze_group(client, group):
         a["suspicious"] = med > 0 and a["price"] < SUS_FACTOR * med
         a["tradein"] = bool(TRADEIN.search(a["subject"]))
     clean = [a for a in matched if not a["suspicious"] and not a["tradein"]]
+    # Скан описаний самых дешёвых кандидатов: с дефектами — в рассылку не идёт.
+    head, tail = clean[:DEFECT_CHECK_TOP], clean[DEFECT_CHECK_TOP:]
+    dropped = []
+    for a in head:
+        a["defect"] = defect_reason(client, a)
+        if a["defect"]:
+            dropped.append("%s р. %s → %s" % (a["price"], a["subject"][:38], a["defect"]))
+    clean = [a for a in head if not a["defect"]] + tail
     return {"label": label, "query": query, "matched": len(matched),
-            "median": med, "clean": clean, "ads": matched}
+            "median": med, "clean": clean, "ads": matched, "dropped": dropped}
 
 
 def main():

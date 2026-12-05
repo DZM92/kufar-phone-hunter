@@ -48,8 +48,9 @@ import requests
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 CHAT_ID = os.getenv("CHAT_ID", "")            # пусто = определить автоматически через getUpdates
 
-MIN_PRICE_BYN = float(os.getenv("MIN_PRICE_BYN", "200"))   # отсекает «продам за 1 рубль»/наценки
-MAX_PRICE_BYN = float(os.getenv("MAX_PRICE_BYN", "0"))     # 0 = без верхней границы
+# Правила пользователя: дешёвые телефоны на Snapdragon, САМЫЕ дешёвые, до 250 р.
+MIN_PRICE_BYN = float(os.getenv("MIN_PRICE_BYN", "50"))    # отсекает «продам за 1 рубль»/наценки
+MAX_PRICE_BYN = float(os.getenv("MAX_PRICE_BYN", "250"))   # жёсткий потолок «дешёвых» каналов
 TOP_N = int(os.getenv("TOP_N", "10"))                      # максимум объявлений за цикл
 MAX_PER_MODEL = int(os.getenv("MAX_PER_MODEL", "2"))       # не более N объявлений одной модели
 POLL_MINUTES = int(os.getenv("POLL_MINUTES", "25"))
@@ -57,7 +58,7 @@ MONITOR_EVERY_MIN = int(os.getenv("MONITOR_EVERY_MIN", "15"))  # как част
 DAILY_HOUR = int(os.getenv("DAILY_HOUR", "9"))   # час (Минск, UTC+3) ежедневной сводки-отчёта
 
 # ── 🆕 Новинки: свежие публикации/поднятия, подходящие по критериям ──
-NEW_MAX_PRICE = float(os.getenv("NEW_MAX_PRICE", "3000"))  # потолок цены для канала, BYN
+NEW_MAX_PRICE = float(os.getenv("NEW_MAX_PRICE", "250"))  # потолок канала «дешёвые» (BYN); по правилу — только самое дешёвое до 250
 NEW_WINDOW_H = float(os.getenv("NEW_WINDOW_H", "26"))      # окно свежести, часов
 NEW_PER_TICK = int(os.getenv("NEW_PER_TICK", "5"))         # карточек за один тик
 NEW_PAGES = int(os.getenv("NEW_PAGES", "3"))               # страниц ленты по дате (×100)
@@ -164,7 +165,9 @@ class KufarClient:
 
 
 def build_queries():
-    """Матрица запросов: (метка, params) для Snapdragon- и Apple-ветки."""
+    """Матрица запросов дешёвого канала: только Snapdragon (правило пользователя:
+    «дешёвые до 250 BYN по процессорам Snapdragon, самые дешёвые»). Apple в
+    дешёвом канале не ищем — iPhone представлен только группами флагманов."""
     queries = []
     for cat in CATS_PHONE:
         for storage, ppm in STORAGE_PPM.items():
@@ -174,9 +177,7 @@ def build_queries():
                 # ВНИМАНИЕ: параметр prc в API = ТОЧНОЕ совпадение цены, а не «от».
                 # MIN/MAX_PRICE_BYN отсекаются на стороне клиента (normalize_ad).
                 q_snap = dict(base, query="snapdragon")
-                q_apple = dict(base, pb=BRAND_APPLE_PB)
                 queries.append((f"c{cat} snap {storage}/{ram}", q_snap))
-                queries.append((f"c{cat} apple {storage}/{ram}", q_apple))
     return queries
 
 
@@ -435,6 +436,24 @@ def send_text(chat_id, text: str, keyboard: str = None):
 
 # ─────────────────────────── Основной цикл ────────────────────────────
 
+def _filter_defects(client, ads, state) -> list:
+    """Оставляет только объявления без дефектов. Дефектные помечаем «виденными»
+    (state), чтобы не перекачивать их описание каждый тик."""
+    from flagship_lows import defect_reason
+    if os.getenv("HUNT_DEFECT_SCAN", "1") != "1":
+        return ads
+    kept = []
+    for a in ads:
+        why = defect_reason(client, a)
+        if why:
+            state[str(a["id"])] = int(time.time())
+            save_state(state)
+            log.info("Пропуск (дефект: %s): %s | %s", why, a["subject"][:50], a["link"])
+        else:
+            kept.append(a)
+    return kept
+
+
 def run_cycle(dry_run: bool = False, limit_queries: int = 0) -> int:
     state = load_state()
     first_run = not state
@@ -443,24 +462,31 @@ def run_cycle(dry_run: bool = False, limit_queries: int = 0) -> int:
     log.info("Всего подходящих объявлений: %s", len(ads))
     top = rank_offers(ads)
     new = [a for a in top if str(a["id"]) not in state]
+    client = KufarClient()
+    if new and not dry_run:
+        new = _filter_defects(client, new, state)
 
     if dry_run:
+        from flagship_lows import defect_reason
         print("\n=== DRY RUN: топ объявлений ===")
         for i, a in enumerate(top, 1):
             tag = "NEW" if str(a["id"]) not in state else "old"
+            d = defect_reason(client, a) if str(a["id"]) not in state else ""
+            mark = ("  ⚠ дефект: " + d) if d else ""
             print(f"{i:2d}. [{tag}] {a['subject']} | {fmt_byn(a['price']*100)} | "
-                  f"RAM {a['ram']} | {a['storage_txt']} | {a['cpu']} | {a['region']} | {a['link']}")
+                  f"RAM {a['ram']} | {a['storage_txt']} | {a['cpu']} | {a['region']}{mark} | {a['link']}")
         print(f"\nНовых: {len(new)} из {len(top)} (всего подошло {len(ads)})")
         return len(new)
 
     chat_id = resolve_chat_id()
     if not new:
-        log.info("Новых объявлений нет — ничего не отправляем.")
+        log.info("Новых чистых объявлений нет — ничего не отправляем.")
         return 0
 
     header = ("🔍 <b>Kufar: {} новых выгодных предложений</b>\n"
               "Критерии: экран 6''+, RAM 8/12/16 ГБ, память 128–1024 ГБ, NFC, "
-              "процессор Snapdragon или Apple A").format(len(new))
+              "процессор Snapdragon, до {} BYN. С дефектами не шлю.").format(
+        len(new), f"{MAX_PRICE_BYN:g}")
     if first_run:
         header = ("⚡ <b>Kufar Phone Hunter запущен</b>\n"
                   "Первый отбор — {} самых дешёвых подходящих объявлений.\n"
@@ -638,6 +664,8 @@ def hunt_now(chat_id=None, dry_run=False, limit_queries: int = 0) -> int:
     """Скан выгодных телефонов (первый вариант) по требованию: текущий топ, без учёта seen."""
     ads = fetch_all(limit_queries=limit_queries)
     top = rank_offers(ads)
+    if not dry_run:
+        top = _filter_defects(KufarClient(), top, load_state())
     if dry_run:
         for i, a in enumerate(top, 1):
             print(f"{i:2d}. {fmt_byn(a['price'] * 100)} | {a['subject'][:60]} | {a['link']}")
@@ -680,7 +708,7 @@ HELP_TEXT = ("ℹ️ <b>Как пользоваться</b>\n\n"
              "объявления на каждую модель: OnePlus 16, Honor Magic 9 Pro Max, "
              "OPPO Find X9 Ultra, vivo X300 Ultra, Xiaomi 17 Ultra, "
              "iPhone 16/17/18 Pro Max.\n"
-             "🆕 <b>Новинки</b> (/new) — всё свежее за сутки (до 3000 р.), "
+              f"🆕 <b>Новинки</b> (/new) — всё свежее за сутки (до {NEW_MAX_PRICE:g} р.), "
              "мониторинг присылает их сам.\n"
              "📋 <b>Сканировать всё</b> (/scan) — оба скана подряд.\n"
              "📊 <b>Статус</b> (/status) — когда был последний прогон и что я знаю.\n\n"
